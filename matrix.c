@@ -43,7 +43,56 @@ typedef struct s_app {
     unsigned long signature_color;
     time_t timeout_seconds;
     char unlock_sequence[64];
+    int rotation;
 } App;
+
+static volatile sig_atomic_t screen_rotation_active = 0;
+
+static void run_command_best_effort(const char* cmd);
+
+static const char *rotation_mode_name(int rotation) {
+    switch (rotation) {
+        case 1:
+            return "right";
+        case 2:
+            return "inverted";
+        case 3:
+            return "left";
+        default:
+            return "normal";
+    }
+}
+
+static void apply_screen_rotation(int rotation) {
+    if (rotation == 0 || getenv("DISPLAY") == NULL) {
+        return;
+    }
+
+    if (system("command -v xrandr >/dev/null 2>&1") != 0) {
+        return;
+    }
+
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd),
+             "for out in $(xrandr --query | awk '/ connected/{print $1}'); do xrandr --output \"$out\" --rotate %s >/dev/null 2>&1; done",
+             rotation_mode_name(rotation));
+    run_command_best_effort(cmd);
+    screen_rotation_active = 1;
+}
+
+static void restore_screen_rotation(void) {
+    if (!screen_rotation_active) {
+        return;
+    }
+
+    run_command_best_effort("for out in $(xrandr --query | awk '/ connected/{print $1}'); do xrandr --output \"$out\" --rotate normal >/dev/null 2>&1; done");
+    screen_rotation_active = 0;
+}
+
+static void run_command_best_effort(const char* cmd) {
+    int rc = system(cmd);
+    (void)rc;
+}
 
 static unsigned long get_color(Display *display, const char *color_name) {
     XColor color, exact_color;
@@ -61,6 +110,21 @@ static void strip_newlines(char *text) {
     while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\r')) {
         text[--len] = '\0';
     }
+}
+
+static int random_rotation_choice(void) {
+    unsigned char value = 0;
+    FILE *urandom = fopen("/dev/urandom", "rb");
+
+    if (urandom != NULL) {
+        if (fread(&value, 1, 1, urandom) == 1) {
+            fclose(urandom);
+            return (int)(value % 4);
+        }
+        fclose(urandom);
+    }
+
+    return rand() % 4;
 }
 
 static time_t prompt_timeout_seconds(void) {
@@ -114,7 +178,43 @@ static void prompt_unlock_sequence(char *buffer, size_t buffer_size) {
     }
 }
 
+static int prompt_rotation(void) {
+    if (!isatty(STDIN_FILENO)) {
+        return random_rotation_choice();
+    }
+
+    char line[16];
+    printf("Rodar ecrã? (n)ormal, (r)ight, (i)nvertido, (l)eft [aleatório]: ");
+    fflush(stdout);
+
+    if (fgets(line, sizeof(line), stdin) == NULL) {
+        return random_rotation_choice();
+    }
+
+    strip_newlines(line);
+    if (line[0] == '\0') {
+        return random_rotation_choice();
+    }
+    if (line[0] == 'r' || line[0] == 'R') {
+        return 1;
+    }
+    if (line[0] == 'i' || line[0] == 'I') {
+        return 2;
+    }
+    if (line[0] == 'l' || line[0] == 'L') {
+        return 3;
+    }
+
+    if (line[0] == 'n' || line[0] == 'N') {
+        return 0;
+    }
+
+    return random_rotation_choice();
+}
+
 static void free_app(App *app) {
+    restore_screen_rotation();
+
     if (app->display != NULL) {
         XUngrabKeyboard(app->display, CurrentTime);
         XUngrabPointer(app->display, CurrentTime);
@@ -148,12 +248,12 @@ static void free_app(App *app) {
     free(app->recent);
 }
 
-static int init_app(App *app, time_t timeout_seconds, const char *unlock_sequence) {
+static int init_app(App *app, time_t timeout_seconds, const char *unlock_sequence, int rotation) {
     memset(app, 0, sizeof(*app));
 
     app->timeout_seconds = timeout_seconds;
-    strncpy(app->unlock_sequence, unlock_sequence, sizeof(app->unlock_sequence) - 1);
-    app->unlock_sequence[sizeof(app->unlock_sequence) - 1] = '\0';
+    snprintf(app->unlock_sequence, sizeof(app->unlock_sequence), "%s", unlock_sequence);
+    app->rotation = rotation;
 
     app->display = XOpenDisplay(NULL);
     if (app->display == NULL) {
@@ -307,6 +407,7 @@ static void handle_keypress(App *app, XKeyEvent *key_event) {
         append_key(app, (unsigned char)tolower(ch));
         if (strcmp(app->recent, app->unlock_sequence) == 0) {
             free_app(app);
+            system("/usr/bin/clear");
             exit(0);
         }
     }
@@ -408,8 +509,11 @@ int main(void) {
     time_t timeout_seconds = prompt_timeout_seconds();
     char unlock_sequence[64];
     prompt_unlock_sequence(unlock_sequence, sizeof(unlock_sequence));
+    int rotation = prompt_rotation();
 
-    if (init_app(&app, timeout_seconds, unlock_sequence) != 0) {
+    apply_screen_rotation(rotation);
+
+    if (init_app(&app, timeout_seconds, unlock_sequence, rotation) != 0) {
         free_app(&app);
         return 1;
     }

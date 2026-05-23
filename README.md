@@ -21,8 +21,16 @@ Ao arrancar, o programa pergunta:
 
 - quanto tempo deve ficar ativo antes do logout automático;
 - qual é a pass de saída durante a animação.
+- se queres rodar o ecrã.
 
 Se estiveres a executar sem terminal interativo, usa os defaults `66` minutos e a pass.
+
+Rotação:
+
+- `n` normal
+- `r` right
+- `i` invertido
+- `l` left
 
 Ajuda:
 
